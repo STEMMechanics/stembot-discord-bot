@@ -168,6 +168,10 @@ interface ChatDiscordBridgeState {
 const PROCESSED_EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DISCORD_TO_MINECRAFT_TIMEOUT_MS = 5_000;
 const DISCORD_TO_MINECRAFT_MAX_RETRIES = 3;
+interface WorldAnnouncementSession {
+  lastWorld?: string;
+}
+
 export class HttpChatDiscordBridge implements ChatDiscordBridge {
   private readonly serverFactory: typeof createServer;
   private readonly fetchImplementation: typeof fetch;
@@ -179,6 +183,8 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     string,
     { event: MinecraftPresenceEvent['event']; timer: ReturnType<typeof setTimeout> }
   >();
+
+  private readonly worldSessions = new Map<string, Map<string, WorldAnnouncementSession>>();
 
   public constructor(private readonly dependencies: ChatDiscordBridgeDependencies) {
     this.serverFactory = dependencies.serverFactory ?? createServer;
@@ -230,6 +236,7 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     this.server = undefined;
     for (const { timer } of this.pendingPresence.values()) clearTimeout(timer);
     this.pendingPresence.clear();
+    this.worldSessions.clear();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
@@ -434,6 +441,11 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
       return;
     }
 
+    const serverKey = event.server?.toLowerCase() || '';
+    if (event.event === 'minecraft.server_start' || event.event === 'minecraft.server_stop') {
+      this.worldSessions.delete(serverKey);
+    }
+
     if (event.event === 'minecraft.player_world_change') {
       const { from_world: from, to_world: to } = event.data;
       if (
@@ -443,9 +455,24 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
       ) {
         return;
       }
+      const key = presenceKey(event);
+      let sessions = this.worldSessions.get(serverKey);
+      if (!sessions) {
+        sessions = new Map();
+        this.worldSessions.set(serverKey, sessions);
+      }
+      let session = sessions.get(key);
+      if (!session) {
+        session = {};
+        sessions.set(key, session);
+      }
+      // Capture the session now. A quit can arrive while a Discord send is in flight.
+      this.enqueueMinecraftEvent(event, session);
+      return;
     }
 
     if (event.event === 'minecraft.player_join' || event.event === 'minecraft.player_quit') {
+      this.worldSessions.get(serverKey)?.delete(presenceKey(event));
       this.routePresence(event);
       return;
     }
@@ -484,10 +511,13 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     this.pendingPresence.set(key, { event: event.event, timer });
   }
 
-  private enqueueMinecraftEvent(event: MinecraftEvent): void {
+  private enqueueMinecraftEvent(
+    event: MinecraftEvent,
+    worldSession?: WorldAnnouncementSession,
+  ): void {
     const next = this.minecraftEventQueue
       .catch(() => undefined)
-      .then(() => this.publishEvent(event));
+      .then(() => this.publishEvent(event, worldSession));
     this.minecraftEventQueue = next.then(
       () => undefined,
       () => undefined,
@@ -500,7 +530,16 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     });
   }
 
-  private async publishEvent(event: MinecraftEvent): Promise<void> {
+  private async publishEvent(
+    event: MinecraftEvent,
+    worldSession?: WorldAnnouncementSession,
+  ): Promise<void> {
+    const destination =
+      event.event === 'minecraft.player_world_change'
+        ? event.data.to_world.toLowerCase()
+        : undefined;
+    if (destination && worldSession?.lastWorld === destination) return;
+
     const suppressDiscordAnnouncement =
       (event.event === 'minecraft.player_join' ||
         event.event === 'minecraft.player_quit' ||
@@ -536,6 +575,8 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     if (!messageId) {
       throw new Error('Minecraft Discord announcement was not published');
     }
+
+    if (destination && worldSession) worldSession.lastWorld = destination;
 
     if (event.event === 'minecraft.chat') {
       this.dependencies.logger.info(
