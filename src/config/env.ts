@@ -2,6 +2,7 @@ import 'dotenv/config';
 
 import { z } from 'zod';
 
+import type { ChatDiscordBridgeConfig } from '../http/chat-discord-bridge.js';
 import type { CodeFixDifficulty } from '../integrations/openai-code-fix.js';
 import type { WordRevealDifficulty } from '../integrations/openai-word-reveal.js';
 
@@ -302,6 +303,30 @@ const environmentSchema = z.object({
   CHAT_DISCORD_BRIDGE_SERVER_MESSAGE_CHANNEL_ID: optionalDiscordId,
   CHAT_DISCORD_BRIDGE_STEMCRAFT_URL: optionalUrl,
   CHAT_DISCORD_BRIDGE_MAX_BODY_BYTES: positiveInteger(64 * 1024, 2 * 1024 * 1024),
+  CHAT_DISCORD_BRIDGE_ANNOUNCE_COMMANDS: booleanFromEnvironment(false),
+  CHAT_DISCORD_BRIDGE_JOIN_DELAY_SECONDS: optionalNonNegativeInteger(3600),
+  CHAT_DISCORD_BRIDGE_LEAVE_DELAY_SECONDS: optionalNonNegativeInteger(3600),
+  CHAT_DISCORD_BRIDGE_WORLD_PATTERNS: z
+    .string()
+    .default('')
+    .transform((value) =>
+      value
+        .split(',')
+        .map((pattern) => pattern.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  CHAT_DISCORD_BRIDGE_WORLD_NAMES: z.preprocess(
+    (value) => {
+      if (value === undefined || value === '') return {};
+      if (typeof value !== 'string') return value;
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        return value;
+      }
+    },
+    z.record(z.string().trim().min(1).max(128), z.string().trim().min(1).max(120)),
+  ),
   STEM_ASK_ENABLED: booleanFromEnvironment(false),
   STEM_ASK_MAX_QUESTION_LENGTH: positiveInteger(500, 2000),
   STEM_ASK_USER_COOLDOWN_SECONDS: positiveInteger(30, 86400),
@@ -457,19 +482,7 @@ export interface AppConfig {
     userDailyLimit: number;
     globalDailyLimit: number;
   };
-  chatDiscordBridge: {
-    enabled: boolean;
-    host: string;
-    port: number;
-    path: string;
-    bearerToken?: string;
-    channelId?: string;
-    serverStartChannelId?: string;
-    serverStopChannelId?: string;
-    serverMessageChannelId?: string;
-    minecraftUrl?: string;
-    maxBodyBytes: number;
-  };
+  chatDiscordBridge: ChatDiscordBridgeConfig;
   levels: {
     enabled: boolean;
     announcementChannelId?: string;
@@ -872,6 +885,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         ? { minecraftUrl: values.CHAT_DISCORD_BRIDGE_STEMCRAFT_URL }
         : {}),
       maxBodyBytes: values.CHAT_DISCORD_BRIDGE_MAX_BODY_BYTES,
+      announceCommands: values.CHAT_DISCORD_BRIDGE_ANNOUNCE_COMMANDS,
+      joinDelaySeconds: values.CHAT_DISCORD_BRIDGE_JOIN_DELAY_SECONDS ?? 30,
+      leaveDelaySeconds: values.CHAT_DISCORD_BRIDGE_LEAVE_DELAY_SECONDS ?? 30,
+      worldPatterns: values.CHAT_DISCORD_BRIDGE_WORLD_PATTERNS,
+      worldNames: Object.fromEntries(
+        Object.entries(values.CHAT_DISCORD_BRIDGE_WORLD_NAMES).map(([key, name]) => [
+          key.toLowerCase(),
+          name,
+        ]),
+      ),
     },
     levels: {
       enabled: values.STEM_LEVELS_ENABLED,

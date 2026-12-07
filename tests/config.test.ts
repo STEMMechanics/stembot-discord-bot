@@ -131,6 +131,11 @@ describe('loadConfig', () => {
         port: 8080,
         path: '/minecraft/event',
         maxBodyBytes: 65536,
+        announceCommands: false,
+        joinDelaySeconds: 30,
+        leaveDelaySeconds: 30,
+        worldPatterns: [],
+        worldNames: {},
       },
       levels: {
         enabled: false,
@@ -689,6 +694,11 @@ describe('loadConfig', () => {
       STEMCRAFT_SERVER_OFFLINE_ALERT_CHANNEL_ID: '9234567890',
       STEMCRAFT_SERVER_OFFLINE_ALERT_THRESHOLD_MS: '300000',
       STEMCRAFT_SERVER_OFFLINE_ALERT_POLL_INTERVAL_MS: '60000',
+      CHAT_DISCORD_BRIDGE_ANNOUNCE_COMMANDS: 'true',
+      CHAT_DISCORD_BRIDGE_JOIN_DELAY_SECONDS: '0',
+      CHAT_DISCORD_BRIDGE_LEAVE_DELAY_SECONDS: '45',
+      CHAT_DISCORD_BRIDGE_WORLD_PATTERNS: 'Survival*, creative',
+      CHAT_DISCORD_BRIDGE_WORLD_NAMES: '{"Survival_Nether":"The Nether"}',
     });
 
     expect(config.wordReveal).toEqual({
@@ -725,6 +735,11 @@ describe('loadConfig', () => {
       serverMessageChannelId: '8234567890',
       minecraftUrl: 'https://play.example.test:8950/api/v1/chat/discord',
       maxBodyBytes: 100000,
+      announceCommands: true,
+      joinDelaySeconds: 0,
+      leaveDelaySeconds: 45,
+      worldPatterns: ['survival*', 'creative'],
+      worldNames: { survival_nether: 'The Nether' },
     });
     expect(config.serverStatus).toEqual({
       offlineAlertsEnabled: true,

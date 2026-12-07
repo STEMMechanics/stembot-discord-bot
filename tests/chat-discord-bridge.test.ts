@@ -58,7 +58,11 @@ function recordedEventIds(state: JsonState): string[] {
 }
 
 afterEach(async () => {
-  await Promise.all(activeBridges.splice(0).map((bridge) => bridge.stop()));
+  try {
+    await Promise.all(activeBridges.splice(0).map((bridge) => bridge.stop()));
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function config(port = 43127): ChatDiscordBridgeConfig {
@@ -70,6 +74,9 @@ function config(port = 43127): ChatDiscordBridgeConfig {
     bearerToken: 'test-token',
     channelId: 'discord-channel',
     maxBodyBytes: 65536,
+    announceCommands: true,
+    joinDelaySeconds: 0,
+    leaveDelaySeconds: 0,
   };
 }
 
@@ -81,7 +88,8 @@ async function request(
 ): Promise<{ status: number; body: string }> {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     method: 'POST',
-    headers,
+    // A bridge restart on the same port must use a fresh HTTP connection.
+    headers: { connection: 'close', ...headers },
     body,
   });
   return { status: response.status, body: await response.text() };
@@ -112,6 +120,116 @@ function defaultRequestHeaders(body: string): Record<string, string> {
 }
 
 describe('Minecraft chat Discord bridge', () => {
+  const player = { name: 'Nomadjimbob', uuid: '6c40d062-b0ca-38f1-90c8-48bc60c7b001' };
+  const teleport = { from_world: 'hub', to_world: 'survival' };
+
+  async function postEvent(event: string, id: string, fields: Record<string, unknown> = {}) {
+    const response = await request(
+      JSON.stringify({ event, event_id: id, server: 'main', player, ...fields }),
+    );
+    expect(response.status).toBe(202);
+  }
+
+  async function startBridge(overrides: Partial<ChatDiscordBridgeConfig>) {
+    const send = vi.fn<ChatDiscordBridgePublisher['send']>().mockResolvedValue('test-message');
+    const bridge = new HttpChatDiscordBridge({
+      config: { ...config(), ...overrides },
+      publisher: { send },
+      state: new MemoryStateStore(),
+      logger,
+    });
+    await bridge.start();
+    activeBridges.push(bridge);
+    return send;
+  }
+
+  it('lets chat through during the grace period and cancels short visits and reconnects', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const send = await startBridge({
+      announceCommands: false,
+      joinDelaySeconds: 30,
+      leaveDelaySeconds: 30,
+      worldPatterns: ['survival*'],
+    });
+
+    await postEvent('minecraft.player_join', 'short-join');
+    await postEvent('minecraft.player_world_change', 'short-world', { data: teleport });
+    await postEvent('minecraft.chat', 'chat', { message: 'Hi' });
+    await postEvent('minecraft.player_command', 'silent-command', { data: { command: '/spawn' } });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenLastCalledWith('discord-channel', 'Nomadjimbob » Hi');
+
+    await postEvent('minecraft.player_quit', 'short-leave');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    await postEvent('minecraft.player_join', 'normal-join');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.lastCall?.[1]).toMatchObject({
+      embeds: [{ author: { name: 'Nomadjimbob joined the server' } }],
+    });
+
+    await postEvent('minecraft.player_quit', 'quick-disconnect');
+    await vi.advanceTimersByTimeAsync(29_999);
+    await postEvent('minecraft.player_join', 'quick-reconnect');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    await postEvent('minecraft.player_quit', 'normal-leave');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.lastCall?.[1]).toMatchObject({
+      embeds: [{ author: { name: 'Nomadjimbob left the server' } }],
+    });
+  });
+
+  it('does not let a quit on a second server cancel a pending join', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const send = await startBridge({ joinDelaySeconds: 30, leaveDelaySeconds: 0 });
+
+    await postEvent('minecraft.player_join', 'main-join');
+    await postEvent('minecraft.player_quit', 'other-quit', { server: 'other' });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(send).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.lastCall?.[1]).toMatchObject({
+      embeds: [{ author: { name: 'Nomadjimbob joined the server' } }],
+    });
+  });
+
+  it('announces only matching destination worlds, using readable or overridden names', async () => {
+    const send = await startBridge({
+      worldPatterns: ['creative', 'survival*'],
+      worldNames: { survival_nether: 'Nether Expedition' },
+    });
+    for (const [id, to] of [
+      ['creative', 'Creative'],
+      ['survival', 'survival'],
+      ['end', 'survival_the_end'],
+      ['nether', 'survival_nether'],
+      ['ignored', 'creative_arena'],
+      ['same', 'HUB'],
+    ] as const) {
+      await postEvent('minecraft.player_world_change', id, {
+        data: { ...teleport, to_world: to },
+      });
+    }
+    expect(
+      send.mock.calls.map(([, message]) =>
+        typeof message === 'string' ? message : message.embeds[0]?.author?.name,
+      ),
+    ).toEqual([
+      'Nomadjimbob just teleported to Creative',
+      'Nomadjimbob just teleported to Survival',
+      'Nomadjimbob just teleported to Survival End',
+      'Nomadjimbob just teleported to Nether Expedition',
+    ]);
+    expect(send.mock.lastCall?.[1]).toMatchObject({ allowedMentions: { parse: [] } });
+  });
+
   it('forwards Discord text to STEMCraft with the shared bearer token', async () => {
     const fetchImplementation = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
     const bridge = new HttpChatDiscordBridge({
