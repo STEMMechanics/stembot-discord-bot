@@ -384,7 +384,7 @@ JSON `event_id`, and retries with an already recorded event ID
 are acknowledged without a second Discord message. The receiver accepts
 `minecraft.chat`, `minecraft.player_join`, `minecraft.player_quit`,
 `minecraft.player_death`, `minecraft.player_command`,
-`minecraft.server_start`, `minecraft.server_stop`,
+`minecraft.player_world_change`, `minecraft.server_start`, `minecraft.server_stop`,
 `minecraft.server_message`, `minecraft.minigame_start` and
 `minecraft.minigame_end` on this same endpoint. Valid events are claimed by
 `event_id` in the persistent state file before the receiver returns HTTP 202;
@@ -413,14 +413,37 @@ STEMCraft event or the player's ability to join and play. Use
 `/playernotifications ignore add username:<username>` to resolve and store a
 player's UUID, `/playernotifications ignore remove username:<username>` to
 restore announcements, and `/playernotifications ignore list` to review the
-current list. The exclusion is checked only for `minecraft.player_join` and
-`minecraft.player_quit`; chat, death, command, minigame, and server events are
-processed normally. `/playerinfo username:<username-or-uuid>` is public and
+current list. The exclusion also applies to world announcements so it does not
+reveal a suppressed player's presence. Chat, death, enabled commands, minigame,
+and server events are otherwise unaffected. `/playerinfo username:<username-or-uuid>` is public and
 displays the player's avatar, current username and UUID, plus live online
 status and server population when the STEMCraft player list is available.
 Configure the authenticated STEMCraft player API variables below to include
 server-provided statistics; the command requests only the `stats` section and
 passes the selected period.
+
+Player commands are silent by default. Set
+`CHAT_DISCORD_BRIDGE_ANNOUNCE_COMMANDS=true` only if command messages belong in
+the Discord channel. You can also disable their forwarding entirely in
+STEMCraft with `web-server.event-subscriptions.events.minecraft.player_command`
+set to `false`.
+
+`CHAT_DISCORD_BRIDGE_JOIN_DELAY_SECONDS` and
+`CHAT_DISCORD_BRIDGE_LEAVE_DELAY_SECONDS` each default to 30; use `0` for
+immediate announcements. A short visit and a quick reconnect each cancel both
+matching messages. Pending timers are held per player and server in memory, do
+not block chat, and are discarded on bot restart.
+
+To enable world announcements, first deploy the updated bot and plugin, then
+enable `minecraft.player_world_change` under the plugin's event subscription
+`events` and set `CHAT_DISCORD_BRIDGE_WORLD_PATTERNS=survival*,creative` on the
+bot. Empty disables world announcements. The comma-separated destination
+patterns are case-insensitive; only `*` is special (zero or more characters).
+`CHAT_DISCORD_BRIDGE_WORLD_NAMES` is an optional JSON object mapping world IDs
+to display names. Without it, `survival_nether` becomes “Survival Nether” and
+`survival_the_end` becomes “Survival End”. Same-world teleports, initial
+placement, minigame travel and world changes during the join grace period
+stay quiet.
 
 Set `STEMCRAFT_SERVER_OFFLINE_ALERT_ENABLED=true` with a public
 `STEMCRAFT_SERVER_OFFLINE_ALERT_CHANNEL_ID` to enable the separate extended
@@ -458,7 +481,7 @@ X-STEMCraft-Event-Id: 7b5e1d0e-8d86-4a93-9ea2-92a57fb1b40e
 
 The structured event names are `minecraft.player_join`,
 `minecraft.player_quit`, `minecraft.player_death`, `minecraft.player_command`,
-`minecraft.minigame_start`, `minecraft.minigame_end`,
+`minecraft.player_world_change`, `minecraft.minigame_start`, `minecraft.minigame_end`,
 `minecraft.server_start`, `minecraft.server_stop`, and
 `minecraft.server_message`. Player events carry the player object; server
 events have no player; event-specific details are in `data`. A server message
@@ -469,11 +492,11 @@ STEMBot publishes chat as `Alex » Hello from Minecraft` with Discord mentions
 disabled and no pickaxe prefix. Player join and quit events use compact embeds
 with the player avatar and a green or red edge. Death events are plain text in
 the form `💀 Alex was slain by Zombie`; the plugin's `data.message` is used when
-present, with `Alex died` as the fallback. Commands are plain text in the form
-`Alex » \`/spawn home\``. Server start/stop and minigame start events use
-compact green/red embeds; a minigame start looks like `Mobarena - Forest
-started`. Minigame end events retain their arena, status, participant and
-winner details. The bridge
+present, with `Alex died` as the fallback. When command announcements are
+enabled, they appear as plain text with the player name and command.
+Server start/stop and minigame start events use compact green/red embeds; a
+minigame start looks like `Mobarena - Forest started`. Minigame end events
+retain their arena, status, participant and winner details. The bridge
 stores delivered event IDs in the shared state file so a plugin retry after a
 network timeout is safe.
 

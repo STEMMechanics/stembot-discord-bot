@@ -20,6 +20,11 @@ export interface ChatDiscordBridgeConfig {
   serverMessageChannelId?: string;
   minecraftUrl?: string;
   maxBodyBytes: number;
+  announceCommands?: boolean;
+  joinDelaySeconds?: number;
+  leaveDelaySeconds?: number;
+  worldPatterns?: readonly string[];
+  worldNames?: Readonly<Record<string, string>>;
 }
 
 export interface DiscordChatMessage {
@@ -87,6 +92,15 @@ const minecraftEventSchema = z.discriminatedUnion('event', [
   }),
   z.object({
     ...minecraftEventBase,
+    event: z.literal('minecraft.player_world_change'),
+    player: minecraftPlayerSchema,
+    data: z.object({
+      from_world: z.string().trim().min(1).max(128),
+      to_world: z.string().trim().min(1).max(128),
+    }),
+  }),
+  z.object({
+    ...minecraftEventBase,
     event: z.literal('minecraft.player_death'),
     player: minecraftPlayerSchema,
     data: minecraftEventDataSchema.optional(),
@@ -129,6 +143,10 @@ const minecraftEventSchema = z.discriminatedUnion('event', [
 ]);
 
 type MinecraftEvent = z.infer<typeof minecraftEventSchema>;
+type MinecraftPresenceEvent = Extract<
+  MinecraftEvent,
+  { event: 'minecraft.player_join' | 'minecraft.player_quit' }
+>;
 type MinecraftChatEvent = Extract<MinecraftEvent, { event: 'minecraft.chat' }>;
 type MinecraftPlayerDeathEvent = Extract<MinecraftEvent, { event: 'minecraft.player_death' }>;
 type MinecraftPlayerCommandEvent = Extract<MinecraftEvent, { event: 'minecraft.player_command' }>;
@@ -157,6 +175,10 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
   private eventPersistenceQueue: Promise<void> = Promise.resolve();
   private minecraftEventQueue: Promise<void> = Promise.resolve();
   private discordMessageQueue: Promise<void> = Promise.resolve();
+  private readonly pendingPresence = new Map<
+    string,
+    { event: MinecraftPresenceEvent['event']; timer: ReturnType<typeof setTimeout> }
+  >();
 
   public constructor(private readonly dependencies: ChatDiscordBridgeDependencies) {
     this.serverFactory = dependencies.serverFactory ?? createServer;
@@ -206,6 +228,8 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     }
 
     this.server = undefined;
+    for (const { timer } of this.pendingPresence.values()) clearTimeout(timer);
+    this.pendingPresence.clear();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
@@ -372,7 +396,7 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
         this.recordEvent(result.data.event_id),
       );
       if (!duplicate) {
-        this.enqueueMinecraftEvent(result.data);
+        this.routeMinecraftEvent(result.data);
       }
       writeJson(response, 202, { accepted: true, duplicate });
     } catch (error: unknown) {
@@ -403,6 +427,63 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     return false;
   }
 
+  private routeMinecraftEvent(event: MinecraftEvent): void {
+    if (!this.server) return;
+
+    if (event.event === 'minecraft.player_command' && !this.dependencies.config.announceCommands) {
+      return;
+    }
+
+    if (event.event === 'minecraft.player_world_change') {
+      const { from_world: from, to_world: to } = event.data;
+      if (
+        from.toLowerCase() === to.toLowerCase() ||
+        !this.dependencies.config.worldPatterns?.some((pattern) => matchesWorld(pattern, to)) ||
+        this.pendingPresence.has(presenceKey(event))
+      ) {
+        return;
+      }
+    }
+
+    if (event.event === 'minecraft.player_join' || event.event === 'minecraft.player_quit') {
+      this.routePresence(event);
+      return;
+    }
+
+    this.enqueueMinecraftEvent(event);
+  }
+
+  private routePresence(event: MinecraftPresenceEvent): void {
+    const key = presenceKey(event);
+    const pending = this.pendingPresence.get(key);
+    if (pending) {
+      // The opposite transition cancels both announcements. Another copy of
+      // the same transition should not extend the countdown.
+      if (pending.event !== event.event) {
+        clearTimeout(pending.timer);
+        this.pendingPresence.delete(key);
+      }
+      return;
+    }
+
+    const config = this.dependencies.config;
+    const seconds =
+      event.event === 'minecraft.player_join'
+        ? (config.joinDelaySeconds ?? 30)
+        : (config.leaveDelaySeconds ?? 30);
+    if (seconds === 0) {
+      this.enqueueMinecraftEvent(event);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (this.pendingPresence.get(key)?.timer !== timer) return;
+      this.pendingPresence.delete(key);
+      if (this.server) this.enqueueMinecraftEvent(event);
+    }, seconds * 1000);
+    this.pendingPresence.set(key, { event: event.event, timer });
+  }
+
   private enqueueMinecraftEvent(event: MinecraftEvent): void {
     const next = this.minecraftEventQueue
       .catch(() => undefined)
@@ -421,7 +502,9 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
 
   private async publishEvent(event: MinecraftEvent): Promise<void> {
     const suppressDiscordAnnouncement =
-      (event.event === 'minecraft.player_join' || event.event === 'minecraft.player_quit') &&
+      (event.event === 'minecraft.player_join' ||
+        event.event === 'minecraft.player_quit' ||
+        event.event === 'minecraft.player_world_change') &&
       (await this.dependencies.playerNotifications?.isIgnored(event.player.uuid)) === true;
 
     const message =
@@ -432,7 +515,7 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
           : event.event === 'minecraft.player_command'
             ? `${event.player.name} » \`${event.data.command}\``
             : {
-                embeds: [buildMinecraftEventEmbed(event)],
+                embeds: [buildMinecraftEventEmbed(event, this.dependencies.config.worldNames)],
                 allowedMentions: { parse: [] },
               };
     let messageId: string | undefined;
@@ -445,7 +528,7 @@ export class HttpChatDiscordBridge implements ChatDiscordBridge {
     if (suppressDiscordAnnouncement) {
       this.dependencies.logger.debug(
         { eventId: event.event_id, eventType: event.event, player: event.player.name },
-        'Minecraft join/leave Discord announcement suppressed',
+        'Minecraft player announcement suppressed',
       );
       return;
     }
@@ -519,7 +602,33 @@ export function buildMinecraftServerStatusEmbed(kind: MinecraftServerStatusEmbed
   };
 }
 
-function buildMinecraftEventEmbed(event: MinecraftEmbedEvent): APIEmbed {
+function presenceKey(
+  event:
+    MinecraftPresenceEvent | Extract<MinecraftEvent, { event: 'minecraft.player_world_change' }>,
+): string {
+  const player = event.player.uuid?.toLowerCase() || event.player.name.toLowerCase();
+  return JSON.stringify([event.server?.toLowerCase() || '', player]);
+}
+
+function matchesWorld(pattern: string, world: string): boolean {
+  const value = world.toLowerCase();
+  const [first = '', ...rest] = pattern.toLowerCase().split('*');
+  if (rest.length === 0) return value === first;
+  const last = rest.pop() ?? '';
+  if (!value.startsWith(first) || !value.endsWith(last)) return false;
+  let offset = first.length;
+  for (const part of rest) {
+    const next = value.indexOf(part, offset);
+    if (next < 0) return false;
+    offset = next + part.length;
+  }
+  return offset <= value.length - last.length;
+}
+
+function buildMinecraftEventEmbed(
+  event: MinecraftEmbedEvent,
+  worldNames?: Readonly<Record<string, string>>,
+): APIEmbed {
   const data: Record<string, unknown> = event.data ?? {};
 
   if (event.event === 'minecraft.player_join' || event.event === 'minecraft.player_quit') {
@@ -528,6 +637,21 @@ function buildMinecraftEventEmbed(event: MinecraftEmbedEvent): APIEmbed {
       color: joined ? 0x00ff00 : 0xff0000,
       author: {
         name: `${event.player.name} ${joined ? 'joined' : 'left'} the server`,
+        icon_url: `https://mc-heads.net/avatar/${encodeURIComponent(event.player.name)}/64.png`,
+      },
+    };
+  }
+
+  if (event.event === 'minecraft.player_world_change') {
+    const id = event.data.to_world.toLowerCase();
+    const world =
+      worldNames && Object.hasOwn(worldNames, id)
+        ? worldNames[id]
+        : humanize(id.replace(/_the_end$/, '_end'));
+    return {
+      color: 0x5865f2,
+      author: {
+        name: `${event.player.name} just teleported to ${world || event.data.to_world}`,
         icon_url: `https://mc-heads.net/avatar/${encodeURIComponent(event.player.name)}/64.png`,
       },
     };
