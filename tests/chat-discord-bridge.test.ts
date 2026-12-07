@@ -230,6 +230,56 @@ describe('Minecraft chat Discord bridge', () => {
     expect(send.mock.lastCall?.[1]).toMatchObject({ allowedMentions: { parse: [] } });
   });
 
+  it('remembers the last announced world per player and server until they leave', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const send = await startBridge({
+      joinDelaySeconds: 30,
+      leaveDelaySeconds: 30,
+      worldPatterns: ['creative', 'survival*'],
+    });
+    const otherPlayer = { name: 'Alex', uuid: 'a9febcd7-2380-468b-b4d0-3df26a5a7cb5' };
+    async function change(id: string, from: string, to: string, fields = {}) {
+      await postEvent('minecraft.player_world_change', id, {
+        data: { from_world: from, to_world: to },
+        ...fields,
+      });
+    }
+
+    await change('first', 'hub', 'survival');
+    await change('via-hub', 'survival', 'hub');
+    await change('repeat', 'hub', 'SURVIVAL');
+    await change('other-player', 'hub', 'survival', { player: otherPlayer });
+    await change('other-server', 'hub', 'survival', { server: 'other' });
+    await change('different-world', 'survival', 'creative');
+    await change('return', 'creative', 'survival');
+    await postEvent('minecraft.player_quit', 'disconnect');
+    await postEvent('minecraft.player_join', 'quick-return');
+    await change('fresh-session', 'hub', 'survival');
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(
+      send.mock.calls.map(([, message]) =>
+        typeof message === 'string' ? message : message.embeds[0]?.author?.name,
+      ),
+    ).toEqual([
+      'Nomadjimbob just teleported to Survival',
+      'Alex just teleported to Survival',
+      'Nomadjimbob just teleported to Survival',
+      'Nomadjimbob just teleported to Creative',
+      'Nomadjimbob just teleported to Survival',
+      'Nomadjimbob just teleported to Survival',
+    ]);
+  });
+
+  it('does not remember a failed Discord send as an announcement', async () => {
+    const send = await startBridge({ worldPatterns: ['survival'] });
+    send.mockRejectedValueOnce(new Error('Discord unavailable'));
+    await postEvent('minecraft.player_world_change', 'failed', { data: teleport });
+    await postEvent('minecraft.player_world_change', 'retry', { data: teleport });
+    await postEvent('minecraft.player_world_change', 'now-duplicate', { data: teleport });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('forwards Discord text to STEMCraft with the shared bearer token', async () => {
     const fetchImplementation = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
     const bridge = new HttpChatDiscordBridge({

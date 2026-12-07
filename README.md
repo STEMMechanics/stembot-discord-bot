@@ -443,7 +443,10 @@ patterns are case-insensitive; only `*` is special (zero or more characters).
 to display names. Without it, `survival_nether` becomes “Survival Nether” and
 `survival_the_end` becomes “Survival End”. Same-world teleports, initial
 placement, minigame travel and world changes during the join grace period
-stay quiet.
+stay quiet. Returning to the last announced world is also silent, even after
+visiting an unannounced world such as the hub. Announcing a different world
+replaces the remembered destination. Leaving resets it immediately, even when
+a quick reconnect cancels the join and leave announcements.
 
 Set `STEMCRAFT_SERVER_OFFLINE_ALERT_ENABLED=true` with a public
 `STEMCRAFT_SERVER_OFFLINE_ALERT_CHANNEL_ID` to enable the separate extended
