@@ -90,6 +90,7 @@ export interface DiscordChannelMessage {
   embeds?: APIEmbed[];
   components?: readonly ActionRowBuilder<ButtonBuilder>[];
   allowedMentions?: MessageMentionOptions;
+  flags?: MessageFlags.SuppressEmbeds;
   files?: readonly { attachment: Buffer; name: string }[];
   /** Internal image URL that is downloaded and attached to the message. */
   heroImageUrl?: string;

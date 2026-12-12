@@ -1,3 +1,4 @@
+import { MessageFlags } from 'discord.js';
 import { createHash } from 'node:crypto';
 
 import type { DiscordChannelMessage, DiscordGateway } from '../discord/client.js';
@@ -521,7 +522,7 @@ function formatWorkshopMessage(
 
   return {
     content,
-    ...(crosspost ? { crosspost: true } : {}),
+    ...(crosspost ? { crosspost: true, flags: MessageFlags.SuppressEmbeds } : {}),
     ...(imageUrl ? { heroImageUrl: imageUrl } : {}),
   };
 }
