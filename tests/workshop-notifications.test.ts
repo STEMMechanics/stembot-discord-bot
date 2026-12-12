@@ -1,3 +1,4 @@
+import { MessageFlags } from 'discord.js';
 import pino from 'pino';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -266,7 +267,24 @@ describe('persistent workshop notifications', () => {
     const message = formatWorkshopReminder(workshop(), '24-hours', 'Australia/Brisbane');
 
     expect(message).not.toHaveProperty('crosspost');
+    expect(message).not.toHaveProperty('flags');
   });
+
+  it.each(['new', 'updated', 'cancelled'] as const)(
+    'suppresses automatic link previews for %s announcements without removing links or the hero',
+    (kind) => {
+      const message = formatWorkshopAnnouncement(workshop(), kind, 'Australia/Brisbane');
+
+      expect(message.flags).toBe(MessageFlags.SuppressEmbeds);
+      expect(message.content).toContain(
+        '[Redstone Music Challenge](https://example.test/workshops/redstone)',
+      );
+      expect(message.heroImageUrl).toBe(
+        'https://www.stemmechanics.com.au/media/download/redstone.png',
+      );
+      expect(message.crosspost).toBe(true);
+    },
+  );
 
   it('uses a separate booking prompt for ticket registration', () => {
     const message = formatWorkshopAnnouncement(
