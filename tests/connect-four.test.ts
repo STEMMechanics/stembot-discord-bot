@@ -164,4 +164,50 @@ describe('Connect 4 service', () => {
       }),
     );
   });
+  it('pauses on the second quiet round and resumes once after a restart', async () => {
+    const state = new MemoryStateStore();
+    const publisher = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce('100')
+        .mockResolvedValueOnce('200')
+        .mockResolvedValueOnce('300')
+        .mockResolvedValueOnce('350')
+        .mockResolvedValue('500'),
+      edit: vi.fn().mockResolvedValue(true),
+    };
+
+    const service = createService(state, publisher);
+    await service.initialize();
+    async function expire() {
+      (state.state.connectFour as { game: { startedAt: string } }).game.startedAt =
+        '2020-01-01T00:00:00Z';
+      await service.checkInactivity();
+    }
+    await expire();
+    expect(state.state).toMatchObject({ connectFour: { idleRounds: 1, game: expect.any(Object) } });
+    await expire();
+    expect(state.state).toMatchObject({ connectFour: { idleRounds: 2, game: null } });
+    expect(publisher.send).toHaveBeenLastCalledWith(
+      'game-channel',
+      expect.objectContaining({ content: expect.stringContaining('Type **play**') }),
+    );
+    const pausedPosts = publisher.send.mock.calls.length;
+    const restartedState = new MemoryStateStore();
+    restartedState.state = structuredClone(state.state);
+    const restarted = createService(restartedState, publisher);
+    await restarted.initialize();
+    await restarted.checkInactivity();
+    await restarted.ensureRound();
+    await restarted.handlePlayRequest('other', 'play');
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts);
+    await Promise.all([
+      restarted.handlePlayRequest('game-channel', '  PLAY  '),
+      restarted.handlePlayRequest('game-channel', '  PLAY  '),
+    ]);
+    expect(restartedState.state).toMatchObject({
+      connectFour: { idleRounds: 0, game: expect.any(Object) },
+    });
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts + 1);
+  });
 });

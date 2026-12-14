@@ -1,3 +1,10 @@
+import {
+  IDLE_PAUSE_NOTICE,
+  isIdlePaused,
+  isPlayRequest,
+  nextIdleRounds,
+  readIdleRounds,
+} from './minigame-idle.js';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -30,6 +37,7 @@ export interface StemQuizConfig {
   topic: string;
   retryIntervalMs: number;
   idleTimeoutMs?: number;
+  pauseAfterIdleRounds?: number;
 }
 
 export interface StemQuizMessage {
@@ -66,6 +74,7 @@ interface StemQuizQuestionState extends StemQuizQuestion {
 }
 
 interface StemQuizState {
+  idleRounds: number;
   version: 1;
   nextQuestionNumber: number;
   question: StemQuizQuestionState | null;
@@ -127,10 +136,16 @@ export class PersistentStemQuizService implements StemQuizService {
     await this.enqueue(async () => {
       const rootState = await this.dependencies.state.load();
       const state = readStemQuizState(rootState[STATE_KEY]);
-      if (state.question) {
+      if (
+        state.question ||
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
         return;
       }
 
+      if (this.dependencies.config.pauseAfterIdleRounds === 0) {
+        state.idleRounds = 0;
+      }
       await this.publishNextQuestion(rootState, state);
     });
   }
@@ -155,9 +170,19 @@ export class PersistentStemQuizService implements StemQuizService {
         return;
       }
 
+      const threshold = this.dependencies.config.pauseAfterIdleRounds;
+      state.idleRounds = nextIdleRounds(state.idleRounds, question.wrongAttempts > 0, threshold);
+      const paused = isIdlePaused(state.idleRounds, threshold);
       state.question = null;
       writeStemQuizState(rootState, state);
       await this.dependencies.state.save(rootState);
+      if (paused) {
+        await this.dependencies.publisher.send(
+          this.dependencies.config.channelId!,
+          IDLE_PAUSE_NOTICE,
+        );
+        return;
+      }
       const leadIn = [
         `💥 This one was too tough for everyone! The answer was **${question.answer}**. ${question.explanation}`,
         'A fresh question starts now.',
@@ -201,6 +226,21 @@ export class PersistentStemQuizService implements StemQuizService {
   private async processMessage(message: StemQuizMessage): Promise<void> {
     const rootState = await this.dependencies.state.load();
     const state = readStemQuizState(rootState[STATE_KEY]);
+    if (isPlayRequest(message.content) && this.dependencies.config.pauseAfterIdleRounds !== 0) {
+      if (
+        !state.question &&
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
+        state.idleRounds = 0;
+        await this.publishNextQuestion(rootState, state);
+        return;
+      }
+      // Two players may respond to the pause at once. Don't treat the second
+      // wake request as an answer to the newly published round.
+      if (state.question && isDiscordMessageBefore(message.id, state.question.messageId)) {
+        return;
+      }
+    }
     const question = state.question;
     if (!question) {
       this.dependencies.logger.debug(
@@ -274,6 +314,7 @@ export class PersistentStemQuizService implements StemQuizService {
       return;
     }
 
+    state.idleRounds = 0;
     if (result === 'correct') {
       await this.handleCorrectAnswer(rootState, state, question, message);
       return;
@@ -392,6 +433,7 @@ export class PersistentStemQuizService implements StemQuizService {
     message: StemQuizMessage,
   ): Promise<void> {
     state.processedMessageIds = rememberMessageId(state.processedMessageIds, message.id);
+    state.idleRounds = 0;
     state.question = null;
     writeStemQuizState(rootState, state);
     await this.dependencies.state.save(rootState);
@@ -675,6 +717,7 @@ function readStemQuizState(value: unknown): StemQuizState {
       : 1;
 
   return {
+    idleRounds: readIdleRounds(value.idleRounds),
     version: 1,
     nextQuestionNumber,
     question,
@@ -896,6 +939,7 @@ function selectQuestionType(value: number): StemQuizQuestionType {
 function createInitialState(): StemQuizState {
   return {
     version: 1,
+    idleRounds: 0,
     nextQuestionNumber: 1,
     question: null,
     scores: {},

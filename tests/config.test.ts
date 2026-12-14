@@ -52,6 +52,7 @@ describe('loadConfig', () => {
         idleNudgeMs: 259200000,
       },
       quiz: {
+        pauseAfterIdleRounds: 2,
         enabled: false,
         maxWrongAnswers: 5,
         targetAgeMin: 8,
@@ -78,6 +79,7 @@ describe('loadConfig', () => {
         idleTimeoutMs: 259200000,
       },
       wordReveal: {
+        pauseAfterIdleRounds: 2,
         enabled: false,
         retryIntervalMs: 300000,
         topic:
@@ -89,6 +91,7 @@ describe('loadConfig', () => {
         idleTimeoutMs: 259200000,
       },
       codeFix: {
+        pauseAfterIdleRounds: 2,
         enabled: false,
         retryIntervalMs: 300000,
         difficulty: 'intermediate',
@@ -104,11 +107,13 @@ describe('loadConfig', () => {
         idleTimeoutMs: 600000,
       },
       connectFour: {
+        pauseAfterIdleRounds: 2,
         enabled: false,
         retryIntervalMs: 300000,
         idleTimeoutMs: 259200000,
       },
       globalChase: {
+        pauseAfterIdleRounds: 2,
         enabled: false,
         retryIntervalMs: 300000,
         maxStrikes: 3,
@@ -449,6 +454,7 @@ describe('loadConfig', () => {
     });
 
     expect(config.quiz).toEqual({
+      pauseAfterIdleRounds: 2,
       enabled: true,
       channelId: '7234567890',
       maxWrongAnswers: 6,
@@ -702,6 +708,7 @@ describe('loadConfig', () => {
     });
 
     expect(config.wordReveal).toEqual({
+      pauseAfterIdleRounds: 2,
       enabled: true,
       channelId: '3234567890',
       retryIntervalMs: 60000,
@@ -713,6 +720,7 @@ describe('loadConfig', () => {
       idleTimeoutMs: 120000,
     });
     expect(config.codeFix).toEqual({
+      pauseAfterIdleRounds: 2,
       enabled: true,
       channelId: '4234567890',
       retryIntervalMs: 90000,
@@ -778,6 +786,7 @@ describe('loadConfig', () => {
     });
 
     expect(config.wordReveal).toEqual({
+      pauseAfterIdleRounds: 2,
       enabled: true,
       channelId: '3234567890',
       retryIntervalMs: 60000,
@@ -803,6 +812,7 @@ describe('loadConfig', () => {
       STEM_CONNECT4_CHANNEL_ID: '4234567890',
       STEM_CONNECT4_RETRY_INTERVAL_MS: '90000',
       STEM_CONNECT4_IDLE_TIMEOUT_MS: '180000',
+      STEM_CONNECT4_PAUSE_AFTER_IDLE_ROUNDS: '0',
       STEM_GLOBAL_CHASE_ENABLED: 'true',
       STEM_GLOBAL_CHASE_CHANNEL_ID: '5234567890',
       STEM_GLOBAL_CHASE_RETRY_INTERVAL_MS: '120000',
@@ -817,12 +827,14 @@ describe('loadConfig', () => {
       idleTimeoutMs: 120000,
     });
     expect(config.connectFour).toEqual({
+      pauseAfterIdleRounds: 0,
       enabled: true,
       channelId: '4234567890',
       retryIntervalMs: 90000,
       idleTimeoutMs: 180000,
     });
     expect(config.globalChase).toEqual({
+      pauseAfterIdleRounds: 2,
       enabled: true,
       channelId: '5234567890',
       retryIntervalMs: 120000,

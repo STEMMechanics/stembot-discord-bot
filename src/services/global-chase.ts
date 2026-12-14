@@ -1,3 +1,10 @@
+import {
+  IDLE_PAUSE_NOTICE,
+  isIdlePaused,
+  isPlayRequest,
+  nextIdleRounds,
+  readIdleRounds,
+} from './minigame-idle.js';
 import { randomUUID } from 'node:crypto';
 import type { APIEmbed } from 'discord.js';
 
@@ -17,6 +24,7 @@ export interface GlobalChaseConfig {
   retryIntervalMs: number;
   maxStrikes: number;
   idleTimeoutMs?: number;
+  pauseAfterIdleRounds?: number;
 }
 
 export interface GlobalChaseMessage {
@@ -29,6 +37,7 @@ export interface GlobalChaseMessage {
 }
 
 export interface GlobalChasePublisherMessage {
+  content?: string;
   embeds: APIEmbed[];
 }
 
@@ -75,6 +84,7 @@ interface GlobalChaseRoundState {
 }
 
 interface GlobalChaseState {
+  idleRounds: number;
   version: 1;
   nextCaseNumber: number;
   round: GlobalChaseRoundState | null;
@@ -239,10 +249,16 @@ export class PersistentGlobalChaseService implements GlobalChaseService {
     await this.enqueue(async () => {
       const rootState = await this.dependencies.state.load();
       const state = readGlobalChaseState(rootState[STATE_KEY]);
-      if (state.round) {
+      if (
+        state.round ||
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
         return;
       }
 
+      if (this.dependencies.config.pauseAfterIdleRounds === 0) {
+        state.idleRounds = 0;
+      }
       await this.publishNextCase(rootState, state);
     });
   }
@@ -274,6 +290,13 @@ export class PersistentGlobalChaseService implements GlobalChaseService {
         return;
       }
 
+      const threshold = this.dependencies.config.pauseAfterIdleRounds;
+      state.idleRounds = nextIdleRounds(
+        state.idleRounds,
+        round.currentLeg > 0 || round.strikes > 0,
+        threshold,
+      );
+      const paused = isIdlePaused(state.idleRounds, threshold);
       state.round = null;
       writeGlobalChaseState(rootState, state);
       await this.dependencies.state.save(rootState);
@@ -286,6 +309,13 @@ export class PersistentGlobalChaseService implements GlobalChaseService {
           `⏰ The trail went cold. The thief’s next stop was **${currentLeg(chaseCase, round).destination}**.`,
         ),
       );
+      if (paused) {
+        await this.dependencies.publisher.send(this.dependencies.config.channelId!, {
+          content: IDLE_PAUSE_NOTICE,
+          embeds: [],
+        });
+        return;
+      }
       await this.publishNextCase(rootState, state, '⏰ A fresh case is ready.');
     });
   }
@@ -318,6 +348,21 @@ export class PersistentGlobalChaseService implements GlobalChaseService {
   private async processMessage(message: GlobalChaseMessage): Promise<void> {
     const rootState = await this.dependencies.state.load();
     const state = readGlobalChaseState(rootState[STATE_KEY]);
+    if (isPlayRequest(message.content) && this.dependencies.config.pauseAfterIdleRounds !== 0) {
+      if (
+        !state.round &&
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
+        state.idleRounds = 0;
+        await this.publishNextCase(rootState, state);
+        return;
+      }
+      // Two players may respond to the pause at once. Don't treat the second
+      // wake request as an answer to the newly published round.
+      if (state.round && isDiscordMessageBefore(message.id, state.round.messageId)) {
+        return;
+      }
+    }
     const round = state.round;
     if (!round || state.processedMessageIds.includes(message.id)) {
       return;
@@ -345,6 +390,7 @@ export class PersistentGlobalChaseService implements GlobalChaseService {
       return;
     }
 
+    state.idleRounds = 0;
     if (choice !== leg.destination) {
       round.strikes += 1;
       if (round.strikes >= this.dependencies.config.maxStrikes) {
@@ -619,6 +665,7 @@ function rememberMessageId(messageIds: string[], messageId: string): string[] {
 function createInitialGlobalChaseState(): GlobalChaseState {
   return {
     version: 1,
+    idleRounds: 0,
     nextCaseNumber: 1,
     round: null,
     solvedCases: {},
@@ -650,6 +697,7 @@ function readGlobalChaseState(value: unknown): GlobalChaseState {
         .slice(-MAX_PROCESSED_MESSAGE_IDS)
     : [];
   return {
+    idleRounds: readIdleRounds(value.idleRounds),
     version: 1,
     nextCaseNumber,
     round,

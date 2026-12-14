@@ -584,4 +584,96 @@ describe('STEM quiz service', () => {
       },
     });
   });
+  it('pauses on the second quiet round and resumes once after a restart', async () => {
+    const state = new MemoryStateStore();
+    const publisher = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce('100')
+        .mockResolvedValueOnce('200')
+        .mockResolvedValueOnce('300')
+        .mockResolvedValueOnce('350')
+        .mockResolvedValue('500'),
+      edit: vi.fn().mockResolvedValue(true),
+    };
+    const generator = {
+      generateQuestion: vi
+        .fn()
+        .mockResolvedValueOnce(question('water'))
+        .mockResolvedValueOnce(question('gravity'))
+        .mockResolvedValueOnce(question('oxygen')),
+      evaluateAnswer: vi.fn().mockResolvedValue('incorrect'),
+    };
+    const service = createService(state, generator, publisher);
+    await service.initialize();
+    async function expire() {
+      (state.state.stemQuiz as { question: { askedAt: string } }).question.askedAt =
+        '2020-01-01T00:00:00Z';
+      await service.checkInactivity();
+    }
+    await expire();
+    expect(state.state).toMatchObject({
+      stemQuiz: { idleRounds: 1, question: expect.any(Object) },
+    });
+    await expire();
+    expect(state.state).toMatchObject({ stemQuiz: { idleRounds: 2, question: null } });
+    expect(publisher.send).toHaveBeenLastCalledWith(
+      'quiz-channel',
+      expect.stringContaining('Type **play**'),
+    );
+    const pausedPosts = publisher.send.mock.calls.length;
+    const restartedState = new MemoryStateStore();
+    restartedState.state = structuredClone(state.state);
+    const restarted = createService(restartedState, generator, publisher);
+    await restarted.initialize();
+    await restarted.checkInactivity();
+    await restarted.ensureQuestion();
+    await restarted.handleMessage({
+      ...createMessage('player', '201', '  PLAY  '),
+      channelId: 'other',
+    });
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts);
+    await Promise.all([
+      restarted.handleMessage(createMessage('player', '201', '  PLAY  ')),
+      restarted.handleMessage(createMessage('player', '201', '  PLAY  ')),
+    ]);
+    expect(restartedState.state).toMatchObject({
+      stemQuiz: { idleRounds: 0, question: expect.any(Object) },
+    });
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts + 1);
+  });
+
+  it('breaks the idle streak on a valid wrong answer and respects a zero override', async () => {
+    const state = new MemoryStateStore();
+    const engine = {
+      generateQuestion: vi
+        .fn()
+        .mockResolvedValueOnce(question('a'))
+        .mockResolvedValueOnce(question('b'))
+        .mockResolvedValueOnce(question('c'))
+        .mockResolvedValueOnce(question('d')),
+      evaluateAnswer: vi.fn().mockResolvedValue('incorrect'),
+    };
+    const publisher = { send: vi.fn().mockResolvedValue('100') };
+    const service = createService(state, engine, publisher);
+    async function expire() {
+      (state.state.stemQuiz as { question: { askedAt: string } }).question.askedAt =
+        '2020-01-01T00:00:00Z';
+      await service.checkInactivity();
+    }
+    await service.initialize();
+    await expire();
+    await service.handleMessage(createMessage('user', '200', 'an incorrect attempt'));
+    expect(state.state).toMatchObject({
+      stemQuiz: { idleRounds: 0, question: { wrongAttempts: 1 } },
+    });
+    await expire();
+    expect(state.state).toMatchObject({ stemQuiz: { idleRounds: 0, question: { answer: 'c' } } });
+    (state.state.stemQuiz as { idleRounds: number }).idleRounds = 2;
+    const noPause = createService(state, engine, publisher, { pauseAfterIdleRounds: 0 });
+    (state.state.stemQuiz as { question: { askedAt: string } }).question.askedAt =
+      '2020-01-01T00:00:00Z';
+    await noPause.checkInactivity();
+    expect(state.state).toMatchObject({ stemQuiz: { idleRounds: 0, question: { answer: 'd' } } });
+  });
 });

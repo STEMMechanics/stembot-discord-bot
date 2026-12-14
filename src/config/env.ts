@@ -1,3 +1,4 @@
+import { DEFAULT_PAUSE_AFTER_IDLE_ROUNDS } from '../services/minigame-idle.js';
 import 'dotenv/config';
 
 import { z } from 'zod';
@@ -225,6 +226,7 @@ const environmentSchema = z.object({
       'a balanced mix of science, technology, engineering, mathematics, space, nature, robotics and computing',
     ),
   STEM_QUIZ_RETRY_INTERVAL_MS: positiveMilliseconds(300000, 86400000),
+  STEM_QUIZ_PAUSE_AFTER_IDLE_ROUNDS: optionalNonNegativeInteger(100),
   STEM_QUIZ_IDLE_TIMEOUT_MS: positiveMilliseconds(259200000, 31536000000),
   STEM_SCRAMBLE_ENABLED: booleanFromEnvironment(false),
   STEM_SCRAMBLE_CHANNEL_ID: optionalDiscordId,
@@ -251,6 +253,7 @@ const environmentSchema = z.object({
   STEM_MYSTERY_LAB_TARGET_AGE_MIN: optionalPositiveInteger(18),
   STEM_MYSTERY_LAB_TARGET_AGE_MAX: optionalPositiveInteger(18),
   STEM_MYSTERY_LAB_MAX_WRONG_GUESSES: optionalPositiveInteger(50),
+  STEM_MYSTERY_LAB_PAUSE_AFTER_IDLE_ROUNDS: optionalNonNegativeInteger(100),
   STEM_MYSTERY_LAB_IDLE_TIMEOUT_MS: optionalPositiveMilliseconds(31536000000),
   STEM_WORD_REVEAL_ENABLED: booleanFromEnvironment(false),
   STEM_WORD_REVEAL_CHANNEL_ID: optionalDiscordId,
@@ -275,6 +278,7 @@ const environmentSchema = z.object({
   STEM_CODE_FIX_TARGET_AGE_MIN: positiveInteger(8, 18),
   STEM_CODE_FIX_TARGET_AGE_MAX: positiveInteger(14, 18),
   STEM_CODE_FIX_MAX_WRONG_ANSWERS: positiveInteger(5, 50),
+  STEM_CODE_FIX_PAUSE_AFTER_IDLE_ROUNDS: optionalNonNegativeInteger(100),
   STEM_CODE_FIX_IDLE_TIMEOUT_MS: positiveMilliseconds(259200000, 31536000000),
   STEM_TICTACTOE_ENABLED: booleanFromEnvironment(false),
   STEM_TICTACTOE_CHANNEL_ID: optionalDiscordId,
@@ -283,11 +287,13 @@ const environmentSchema = z.object({
   STEM_CONNECT4_ENABLED: booleanFromEnvironment(false),
   STEM_CONNECT4_CHANNEL_ID: optionalDiscordId,
   STEM_CONNECT4_RETRY_INTERVAL_MS: positiveMilliseconds(300000, 86400000),
+  STEM_CONNECT4_PAUSE_AFTER_IDLE_ROUNDS: optionalNonNegativeInteger(100),
   STEM_CONNECT4_IDLE_TIMEOUT_MS: positiveMilliseconds(259200000, 31536000000),
   STEM_GLOBAL_CHASE_ENABLED: booleanFromEnvironment(false),
   STEM_GLOBAL_CHASE_CHANNEL_ID: optionalDiscordId,
   STEM_GLOBAL_CHASE_RETRY_INTERVAL_MS: positiveMilliseconds(300000, 86400000),
   STEM_GLOBAL_CHASE_MAX_STRIKES: positiveInteger(3, 10),
+  STEM_GLOBAL_CHASE_PAUSE_AFTER_IDLE_ROUNDS: optionalNonNegativeInteger(100),
   STEM_GLOBAL_CHASE_IDLE_TIMEOUT_MS: positiveMilliseconds(259200000, 31536000000),
   STEM_REMINDERS_ENABLED: booleanFromEnvironment(false),
   STEM_REMINDERS_CHANNEL_ID: optionalDiscordId,
@@ -412,6 +418,7 @@ export interface AppConfig {
     olderPlayerRate: number;
     topic: string;
     retryIntervalMs: number;
+    pauseAfterIdleRounds: number;
     idleTimeoutMs: number;
   };
   scramble: {
@@ -438,6 +445,7 @@ export interface AppConfig {
     targetAgeMin: number;
     targetAgeMax: number;
     maxWrongGuesses: number;
+    pauseAfterIdleRounds: number;
     idleTimeoutMs: number;
   };
   codeFix: {
@@ -449,6 +457,7 @@ export interface AppConfig {
     targetAgeMin: number;
     targetAgeMax: number;
     maxWrongAnswers: number;
+    pauseAfterIdleRounds: number;
     idleTimeoutMs: number;
   };
   ticTacToe: {
@@ -461,6 +470,7 @@ export interface AppConfig {
     enabled: boolean;
     channelId?: string;
     retryIntervalMs: number;
+    pauseAfterIdleRounds: number;
     idleTimeoutMs: number;
   };
   globalChase: {
@@ -468,6 +478,7 @@ export interface AppConfig {
     channelId?: string;
     retryIntervalMs: number;
     maxStrikes: number;
+    pauseAfterIdleRounds: number;
     idleTimeoutMs: number;
   };
   reminders: {
@@ -787,6 +798,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       olderPlayerRate: values.STEM_QUIZ_OLDER_PLAYER_RATE,
       topic: values.STEM_QUIZ_TOPIC,
       retryIntervalMs: values.STEM_QUIZ_RETRY_INTERVAL_MS,
+      pauseAfterIdleRounds:
+        values.STEM_QUIZ_PAUSE_AFTER_IDLE_ROUNDS ?? DEFAULT_PAUSE_AFTER_IDLE_ROUNDS,
       idleTimeoutMs: values.STEM_QUIZ_IDLE_TIMEOUT_MS,
     },
     scramble: {
@@ -815,6 +828,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       targetAgeMin: mysteryLab.targetAgeMin,
       targetAgeMax: mysteryLab.targetAgeMax,
       maxWrongGuesses: mysteryLab.maxWrongGuesses,
+      pauseAfterIdleRounds:
+        values.STEM_MYSTERY_LAB_PAUSE_AFTER_IDLE_ROUNDS ?? DEFAULT_PAUSE_AFTER_IDLE_ROUNDS,
       idleTimeoutMs: mysteryLab.idleTimeoutMs,
     },
     codeFix: {
@@ -826,6 +841,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       targetAgeMin: values.STEM_CODE_FIX_TARGET_AGE_MIN,
       targetAgeMax: values.STEM_CODE_FIX_TARGET_AGE_MAX,
       maxWrongAnswers: values.STEM_CODE_FIX_MAX_WRONG_ANSWERS,
+      pauseAfterIdleRounds:
+        values.STEM_CODE_FIX_PAUSE_AFTER_IDLE_ROUNDS ?? DEFAULT_PAUSE_AFTER_IDLE_ROUNDS,
       idleTimeoutMs: values.STEM_CODE_FIX_IDLE_TIMEOUT_MS,
     },
     ticTacToe: {
@@ -838,6 +855,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       enabled: values.STEM_CONNECT4_ENABLED,
       ...(values.STEM_CONNECT4_CHANNEL_ID ? { channelId: values.STEM_CONNECT4_CHANNEL_ID } : {}),
       retryIntervalMs: values.STEM_CONNECT4_RETRY_INTERVAL_MS,
+      pauseAfterIdleRounds:
+        values.STEM_CONNECT4_PAUSE_AFTER_IDLE_ROUNDS ?? DEFAULT_PAUSE_AFTER_IDLE_ROUNDS,
       idleTimeoutMs: values.STEM_CONNECT4_IDLE_TIMEOUT_MS,
     },
     globalChase: {
@@ -847,6 +866,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         : {}),
       retryIntervalMs: values.STEM_GLOBAL_CHASE_RETRY_INTERVAL_MS,
       maxStrikes: values.STEM_GLOBAL_CHASE_MAX_STRIKES,
+      pauseAfterIdleRounds:
+        values.STEM_GLOBAL_CHASE_PAUSE_AFTER_IDLE_ROUNDS ?? DEFAULT_PAUSE_AFTER_IDLE_ROUNDS,
       idleTimeoutMs: values.STEM_GLOBAL_CHASE_IDLE_TIMEOUT_MS,
     },
     reminders: {

@@ -1,3 +1,4 @@
+import { isPlayRequest } from '../services/minigame-idle.js';
 import {
   Client,
   Events,
@@ -158,6 +159,9 @@ export function createDiscordGateway(
     (config.codeFix.enabled && dependencies.codeFix) ||
     Boolean(dependencies.numberGame) ||
     (config.globalChase.enabled && dependencies.globalChase) ||
+    (config.connectFour.enabled &&
+      dependencies.connectFour &&
+      config.connectFour.pauseAfterIdleRounds > 0) ||
     askMessageTrackingEnabled ||
     (config.levels.enabled && dependencies.userLevels) ||
     minecraftChatForwardingEnabled;
@@ -755,6 +759,28 @@ export function createDiscordGateway(
           );
         })
         .finally(refreshDashboardSafely);
+    });
+  }
+
+  if (
+    dependencies.connectFour &&
+    config.connectFour.enabled &&
+    config.connectFour.channelId &&
+    config.connectFour.pauseAfterIdleRounds > 0
+  ) {
+    client.on(Events.MessageCreate, (message) => {
+      if (
+        message.author.bot ||
+        message.channelId !== config.connectFour.channelId ||
+        !isPlayRequest(message.content)
+      ) {
+        return;
+      }
+      void dependencies
+        .connectFour!.handlePlayRequest(message.channelId, message.content)
+        .catch((error: unknown) => {
+          logger.warn({ err: error, channelId: message.channelId }, 'Connect 4 could not resume');
+        });
     });
   }
 
