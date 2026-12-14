@@ -1,3 +1,10 @@
+import {
+  IDLE_PAUSE_NOTICE,
+  isIdlePaused,
+  isPlayRequest,
+  nextIdleRounds,
+  readIdleRounds,
+} from './minigame-idle.js';
 import { randomUUID } from 'node:crypto';
 
 import type { AppLogger } from '../logging/logger.js';
@@ -18,6 +25,7 @@ export interface ConnectFourConfig {
   channelId?: string;
   retryIntervalMs: number;
   idleTimeoutMs?: number;
+  pauseAfterIdleRounds?: number;
 }
 
 export interface ConnectFourPublisher {
@@ -30,6 +38,7 @@ export interface ConnectFourService {
   ensureRound(): Promise<void>;
   checkInactivity(): Promise<void>;
   resetRound(): Promise<boolean>;
+  handlePlayRequest(channelId: string, content: string): Promise<void>;
   handleButton(interaction: ButtonGameInteraction): Promise<void>;
   getLeaderboard(limit: number): Promise<readonly MinigameLeaderboardEntry[]>;
 }
@@ -45,6 +54,7 @@ interface ConnectFourGameState {
 }
 
 interface ConnectFourState {
+  idleRounds: number;
   version: 1;
   nextRoundNumber: number;
   game: ConnectFourGameState | null;
@@ -95,10 +105,16 @@ export class PersistentConnectFourService implements ConnectFourService {
     await this.enqueue(async () => {
       const rootState = await this.dependencies.state.load();
       const state = readConnectFourState(rootState[STATE_KEY]);
-      if (state.game) {
+      if (
+        state.game ||
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
         return;
       }
 
+      if (this.dependencies.config.pauseAfterIdleRounds === 0) {
+        state.idleRounds = 0;
+      }
       await this.publishNextRound(rootState, state);
     });
   }
@@ -122,10 +138,20 @@ export class PersistentConnectFourService implements ConnectFourService {
         return;
       }
 
+      const threshold = this.dependencies.config.pauseAfterIdleRounds;
+      state.idleRounds = nextIdleRounds(state.idleRounds, Boolean(game.playerId), threshold);
+      const paused = isIdlePaused(state.idleRounds, threshold);
       state.game = null;
       writeConnectFourState(rootState, state);
       await this.dependencies.state.save(rootState);
       await this.editSafely(game, formatConnectFourBoard(game, 'timeout'));
+      if (paused) {
+        await this.dependencies.publisher.send(this.dependencies.config.channelId!, {
+          content: IDLE_PAUSE_NOTICE,
+          rows: [],
+        });
+        return;
+      }
       await this.publishNextRound(
         rootState,
         state,
@@ -143,6 +169,7 @@ export class PersistentConnectFourService implements ConnectFourService {
       const rootState = await this.dependencies.state.load();
       const state = readConnectFourState(rootState[STATE_KEY]);
       const previousGame = state.game;
+      state.idleRounds = 0;
       state.game = null;
       writeConnectFourState(rootState, state);
       await this.dependencies.state.save(rootState);
@@ -169,6 +196,27 @@ export class PersistentConnectFourService implements ConnectFourService {
       const rootState = await this.dependencies.state.load();
       const state = readConnectFourState(rootState[STATE_KEY]);
       return toMinigameLeaderboard(state.wins, limit);
+    });
+  }
+
+  public async handlePlayRequest(channelId: string, content: string): Promise<void> {
+    if (
+      !this.isEnabled() ||
+      channelId !== this.dependencies.config.channelId ||
+      !isPlayRequest(content)
+    ) {
+      return;
+    }
+    await this.enqueue(async () => {
+      const rootState = await this.dependencies.state.load();
+      const state = readConnectFourState(rootState[STATE_KEY]);
+      if (
+        !state.game &&
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
+        state.idleRounds = 0;
+        await this.publishNextRound(rootState, state);
+      }
     });
   }
 
@@ -215,6 +263,7 @@ export class PersistentConnectFourService implements ConnectFourService {
       return;
     }
 
+    state.idleRounds = 0;
     let winner = getWinner(nextGame.board);
     let draw = !winner && nextGame.board.every((cell) => cell !== null);
     let botColumn: number | undefined;
@@ -566,7 +615,7 @@ function getWinner(board: ConnectFourCell[]): ConnectFourMark | undefined {
 }
 
 function createInitialConnectFourState(): ConnectFourState {
-  return { version: 1, nextRoundNumber: 1, game: null, wins: {} };
+  return { version: 1, idleRounds: 0, nextRoundNumber: 1, game: null, wins: {} };
 }
 
 function readConnectFourState(value: unknown): ConnectFourState {
@@ -582,6 +631,7 @@ function readConnectFourState(value: unknown): ConnectFourState {
       ? value.nextRoundNumber
       : 1;
   return {
+    idleRounds: readIdleRounds(value.idleRounds),
     version: 1,
     nextRoundNumber,
     game,

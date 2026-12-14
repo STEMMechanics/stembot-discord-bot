@@ -1,3 +1,10 @@
+import {
+  IDLE_PAUSE_NOTICE,
+  isIdlePaused,
+  isPlayRequest,
+  nextIdleRounds,
+  readIdleRounds,
+} from './minigame-idle.js';
 import { randomUUID } from 'node:crypto';
 
 import type {
@@ -28,6 +35,7 @@ export interface StemCodeFixConfig {
   difficulty: CodeFixDifficulty;
   maxWrongAnswers: number;
   idleTimeoutMs?: number;
+  pauseAfterIdleRounds?: number;
 }
 
 export interface StemCodeFixMessage {
@@ -68,6 +76,7 @@ interface StemCodeFixChallengeHistory {
 }
 
 interface StemCodeFixState {
+  idleRounds: number;
   version: 1;
   nextChallengeNumber: number;
   challenge: StemCodeFixChallengeState | null;
@@ -126,10 +135,16 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
     await this.enqueue(async () => {
       const rootState = await this.dependencies.state.load();
       const state = readStemCodeFixState(rootState[STATE_KEY]);
-      if (state.challenge) {
+      if (
+        state.challenge ||
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
         return;
       }
 
+      if (this.dependencies.config.pauseAfterIdleRounds === 0) {
+        state.idleRounds = 0;
+      }
       await this.publishNextChallenge(rootState, state);
     });
   }
@@ -153,9 +168,19 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
         return;
       }
 
+      const threshold = this.dependencies.config.pauseAfterIdleRounds;
+      state.idleRounds = nextIdleRounds(state.idleRounds, challenge.wrongAttempts > 0, threshold);
+      const paused = isIdlePaused(state.idleRounds, threshold);
       state.challenge = null;
       writeStemCodeFixState(rootState, state);
       await this.dependencies.state.save(rootState);
+      if (paused) {
+        await this.dependencies.publisher.send(
+          this.dependencies.config.channelId!,
+          IDLE_PAUSE_NOTICE,
+        );
+        return;
+      }
       await this.publishNextChallenge(
         rootState,
         state,
@@ -180,6 +205,7 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
       const rootState = await this.dependencies.state.load();
       const state = readStemCodeFixState(rootState[STATE_KEY]);
       const previousTitle = state.challenge?.title;
+      state.idleRounds = 0;
       state.challenge = null;
       writeStemCodeFixState(rootState, state);
       await this.dependencies.state.save(rootState);
@@ -219,6 +245,21 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
   private async processMessage(message: StemCodeFixMessage): Promise<void> {
     const rootState = await this.dependencies.state.load();
     const state = readStemCodeFixState(rootState[STATE_KEY]);
+    if (isPlayRequest(message.content) && this.dependencies.config.pauseAfterIdleRounds !== 0) {
+      if (
+        !state.challenge &&
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
+        state.idleRounds = 0;
+        await this.publishNextChallenge(rootState, state);
+        return;
+      }
+      // Two players may respond to the pause at once. Don't treat the second
+      // wake request as an answer to the newly published round.
+      if (state.challenge && isDiscordMessageBefore(message.id, state.challenge.messageId)) {
+        return;
+      }
+    }
     const challenge = state.challenge;
     if (!challenge || state.processedMessageIds.includes(message.id)) {
       return;
@@ -271,6 +312,7 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
       return;
     }
 
+    state.idleRounds = 0;
     if (result === 'correct') {
       await this.completeChallenge(rootState, state, challenge, message);
       return;
@@ -389,6 +431,7 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
     message: StemCodeFixMessage,
   ): Promise<void> {
     state.processedMessageIds = rememberMessageId(state.processedMessageIds, message.id);
+    state.idleRounds = 0;
     state.challenge = null;
     writeStemCodeFixState(rootState, state);
     await this.dependencies.state.save(rootState);
@@ -446,6 +489,7 @@ export class PersistentStemCodeFixService implements StemCodeFixService {
       return;
     }
 
+    state.idleRounds = 0;
     state.challenge = null;
     writeStemCodeFixState(rootState, state);
     await this.dependencies.state.save(rootState);
@@ -750,6 +794,7 @@ function readStemCodeFixState(value: unknown): StemCodeFixState {
       : 1;
 
   return {
+    idleRounds: readIdleRounds(value.idleRounds),
     version: 1,
     nextChallengeNumber,
     challenge,
@@ -831,6 +876,7 @@ function readHintList(value: unknown): string[] {
 function createInitialState(): StemCodeFixState {
   return {
     version: 1,
+    idleRounds: 0,
     nextChallengeNumber: 1,
     challenge: null,
     correctFixes: {},

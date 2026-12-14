@@ -1,3 +1,10 @@
+import {
+  IDLE_PAUSE_NOTICE,
+  isIdlePaused,
+  isPlayRequest,
+  nextIdleRounds,
+  readIdleRounds,
+} from './minigame-idle.js';
 import { randomUUID } from 'node:crypto';
 import type { APIEmbed } from 'discord.js';
 
@@ -26,6 +33,7 @@ export interface StemWordRevealConfig {
   difficulty: WordRevealDifficulty;
   maxWrongGuesses: number;
   idleTimeoutMs?: number;
+  pauseAfterIdleRounds?: number;
 }
 
 export interface StemWordRevealMessage {
@@ -43,6 +51,7 @@ export interface StemWordRevealPublisher {
 }
 
 export interface StemWordRevealPublisherMessage {
+  content?: string;
   embeds: APIEmbed[];
 }
 
@@ -66,6 +75,7 @@ interface StemWordRevealRoundState extends WordRevealChallenge {
 }
 
 interface StemWordRevealState {
+  idleRounds: number;
   version: 1;
   nextRoundNumber: number;
   round: StemWordRevealRoundState | null;
@@ -118,10 +128,16 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
     await this.enqueue(async () => {
       const rootState = await this.dependencies.state.load();
       const state = readStemWordRevealState(rootState[STATE_KEY]);
-      if (state.round) {
+      if (
+        state.round ||
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
         return;
       }
 
+      if (this.dependencies.config.pauseAfterIdleRounds === 0) {
+        state.idleRounds = 0;
+      }
       await this.publishNextRound(rootState, state);
     });
   }
@@ -145,9 +161,23 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
         return;
       }
 
+      const threshold = this.dependencies.config.pauseAfterIdleRounds;
+      state.idleRounds = nextIdleRounds(
+        state.idleRounds,
+        round.triedLetters.length > 0 || round.wrongGuesses > 0,
+        threshold,
+      );
+      const paused = isIdlePaused(state.idleRounds, threshold);
       state.round = null;
       writeStemWordRevealState(rootState, state);
       await this.dependencies.state.save(rootState);
+      if (paused) {
+        await this.dependencies.publisher.send(this.dependencies.config.channelId!, {
+          content: IDLE_PAUSE_NOTICE,
+          embeds: [],
+        });
+        return;
+      }
       await this.postBoardSafely(
         round,
         formatWordRevealProgress(
@@ -175,6 +205,7 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
       const state = readStemWordRevealState(rootState[STATE_KEY]);
       const previousRound = state.round;
       const previousWord = previousRound?.word;
+      state.idleRounds = 0;
       state.round = null;
       writeStemWordRevealState(rootState, state);
       await this.dependencies.state.save(rootState);
@@ -225,6 +256,21 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
   private async processMessage(message: StemWordRevealMessage): Promise<void> {
     const rootState = await this.dependencies.state.load();
     const state = readStemWordRevealState(rootState[STATE_KEY]);
+    if (isPlayRequest(message.content) && this.dependencies.config.pauseAfterIdleRounds !== 0) {
+      if (
+        !state.round &&
+        isIdlePaused(state.idleRounds, this.dependencies.config.pauseAfterIdleRounds)
+      ) {
+        state.idleRounds = 0;
+        await this.publishNextRound(rootState, state);
+        return;
+      }
+      // Two players may respond to the pause at once. Don't treat the second
+      // wake request as an answer to the newly published round.
+      if (state.round && isDiscordMessageBefore(message.id, state.round.messageId)) {
+        return;
+      }
+    }
     const round = state.round;
     if (!round || state.processedMessageIds.includes(message.id)) {
       return;
@@ -249,6 +295,7 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
 
     const answer = normalizeWordRevealWord(round.word);
     if (guess.length > 1) {
+      state.idleRounds = 0;
       if (guess === answer) {
         await this.completeRound(rootState, state, round, message);
         return;
@@ -284,6 +331,7 @@ export class PersistentStemWordRevealService implements StemWordRevealService {
       return;
     }
 
+    state.idleRounds = 0;
     round.triedLetters = [...round.triedLetters, guess];
     if (!answer.includes(guess)) {
       await this.handleWrongGuess(
@@ -639,6 +687,7 @@ function readStemWordRevealState(value: unknown): StemWordRevealState {
       : 1;
 
   return {
+    idleRounds: readIdleRounds(value.idleRounds),
     version: 1,
     nextRoundNumber,
     round,
@@ -698,6 +747,7 @@ function readLetters(value: unknown): string[] {
 function createInitialState(): StemWordRevealState {
   return {
     version: 1,
+    idleRounds: 0,
     nextRoundNumber: 1,
     round: null,
     correctGuesses: {},

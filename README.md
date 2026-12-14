@@ -900,3 +900,9 @@ The remaining cross-repository work and recommended order are maintained in [`TO
 
 STEMBot is licensed under the GNU General Public License, version 3. See
 [LICENSE](LICENSE).
+
+### Quiet minigame channels
+
+STEM Quiz, Mystery Lab, Code Fix, Global Chase and Connect 4 pause after two consecutive timeouts without a valid play. The first quiet round starts a replacement as usual. At the second timeout, STEMBot posts one message and waits for someone to type `play` in that game's channel. Pauses survive bot restarts. A valid guess or move resets the streak, even if it is incorrect.
+
+Set a game's `STEM_*_PAUSE_AFTER_IDLE_ROUNDS` value to a different number, or set it to `0` for continuous automatic replacement. See `.env.example` for the settings. Counting Chain is unchanged. Scramble and Word Chain only post a one-off inactivity hint, Tic Tac Toe already leaves unclaimed boards open, and the on-demand number game doesn't automatically replace idle rounds.

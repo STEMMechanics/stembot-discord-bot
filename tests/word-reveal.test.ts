@@ -178,4 +178,58 @@ describe('STEM Word Reveal service', () => {
     );
     expect(state.state).toMatchObject({ stemWordReveal: { round: { word: 'mars' } } });
   });
+  it('pauses on the second quiet round and resumes once after a restart', async () => {
+    const state = new MemoryStateStore();
+    const publisher = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce('100')
+        .mockResolvedValueOnce('200')
+        .mockResolvedValueOnce('300')
+        .mockResolvedValueOnce('350')
+        .mockResolvedValue('500'),
+      edit: vi.fn().mockResolvedValue(true),
+    };
+    const generator = {
+      generateChallenge: vi
+        .fn()
+        .mockResolvedValueOnce(challenge('atom', 'Smallest unit'))
+        .mockResolvedValueOnce(challenge('orbit', 'A path around a planet'))
+        .mockResolvedValueOnce(challenge('comet', 'Icy traveller')),
+    };
+    const service = createService(state, generator, publisher);
+    await service.initialize();
+    async function expire() {
+      (state.state.stemWordReveal as { round: { startedAt: string } }).round.startedAt =
+        '2020-01-01T00:00:00Z';
+      await service.checkInactivity();
+    }
+    await expire();
+    expect(state.state).toMatchObject({
+      stemWordReveal: { idleRounds: 1, round: expect.any(Object) },
+    });
+    await expire();
+    expect(state.state).toMatchObject({ stemWordReveal: { idleRounds: 2, round: null } });
+    expect(publisher.send).toHaveBeenLastCalledWith(
+      'word-reveal-channel',
+      expect.objectContaining({ content: expect.stringContaining('Type **play**') }),
+    );
+    const pausedPosts = publisher.send.mock.calls.length;
+    const restartedState = new MemoryStateStore();
+    restartedState.state = structuredClone(state.state);
+    const restarted = createService(restartedState, generator, publisher);
+    await restarted.initialize();
+    await restarted.checkInactivity();
+    await restarted.ensureRound();
+    await restarted.handleMessage({ ...createMessage('201', '  PLAY  '), channelId: 'other' });
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts);
+    await Promise.all([
+      restarted.handleMessage(createMessage('201', '  PLAY  ')),
+      restarted.handleMessage(createMessage('201', '  PLAY  ')),
+    ]);
+    expect(restartedState.state).toMatchObject({
+      stemWordReveal: { idleRounds: 0, round: expect.any(Object) },
+    });
+    expect(publisher.send).toHaveBeenCalledTimes(pausedPosts + 1);
+  });
 });
